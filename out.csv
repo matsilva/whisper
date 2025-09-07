@@ -1,0 +1,8 @@
+idx,kind,start_ms,end_ms,window_ms,latency_ms,rtf,text
+0,partial,0,2000,2000,6115,3.06," And so, my fellow Americans... "
+1,partial,1600,3600,2000,5121,2.56," ...and so, my fellow Americans... "
+2,partial,3200,5200,2000,5095,2.55," Ask not! "
+3,partial,4800,6800,2000,5106,2.55," my fellow Americans! "
+4,partial,6400,8400,2000,5126,2.56," ... "
+5,partial,8000,10000,2000,5476,2.74," ... "
+6,final,9600,11000,1400,5825,2.91," ... "

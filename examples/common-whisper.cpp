@@ -72,26 +72,28 @@ bool read_audio_data(const std::string & fname, std::vector<float>& pcmf32, std:
 
 		fprintf(stderr, "%s: read %zu bytes from stdin\n", __func__, audio_data.size());
     }
-    else if (((result = ma_decoder_init_file(fname.c_str(), &decoder_config, &decoder)) != MA_SUCCESS)) {
+    else {
+        // First, try to interpret 'fname' as raw in-memory audio bytes (e.g., uploaded file content).
+        // If that fails, fall back to decoding as a file path, and then via ffmpeg (if enabled).
+        if ((result = ma_decoder_init_memory(fname.data(), fname.size(), &decoder_config, &decoder)) != MA_SUCCESS) {
+            // Memory decode failed; try opening as a file path.
+            if ((result = ma_decoder_init_file(fname.c_str(), &decoder_config, &decoder)) != MA_SUCCESS) {
 #if defined(WHISPER_FFMPEG)
-		if (ffmpeg_decode_audio(fname, audio_data) != 0) {
-			fprintf(stderr, "error: failed to ffmpeg decode '%s'\n", fname.c_str());
-
-			return false;
-		}
-
-		if ((result = ma_decoder_init_memory(audio_data.data(), audio_data.size(), &decoder_config, &decoder)) != MA_SUCCESS) {
-			fprintf(stderr, "error: failed to read audio data as wav (%s)\n", ma_result_description(result));
-
-			return false;
-		}
+                // As a last resort, try ffmpeg to handle compressed formats from a file path.
+                if (ffmpeg_decode_audio(fname, audio_data) != 0) {
+                    fprintf(stderr, "error: failed to ffmpeg decode '%s'\n", fname.c_str());
+                    return false;
+                }
+                if ((result = ma_decoder_init_memory(audio_data.data(), audio_data.size(), &decoder_config, &decoder)) != MA_SUCCESS) {
+                    fprintf(stderr, "error: failed to read audio data as wav (%s)\n", ma_result_description(result));
+                    return false;
+                }
 #else
-		if ((result = ma_decoder_init_memory(fname.c_str(), fname.size(), &decoder_config, &decoder)) != MA_SUCCESS) {
-			fprintf(stderr, "error: failed to read audio data as wav (%s)\n", ma_result_description(result));
-
-			return false;
-		}
+                fprintf(stderr, "error: failed to read audio data as wav (%s)\n", ma_result_description(result));
+                return false;
 #endif
+            }
+        }
     }
 
     ma_uint64 frame_count;
