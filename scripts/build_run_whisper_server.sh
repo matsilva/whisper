@@ -2,17 +2,24 @@
 set -euo pipefail
 
 # Simple builder/runner for whisper-server
-# Usage: scripts/build_run_whisper_server.sh [--model <path>] [--host 127.0.0.1] [--port 9009] [--threads N] [--extra "--translate"] [--optimized] [--blas OpenBLAS] [--convert] [--no-install]
+# Usage: scripts/build_run_whisper_server.sh [--model <path>] [--host 127.0.0.1] [--port 9009] [--threads N] [--extra "--translate"] [--optimized] [--blas OpenBLAS] [--convert] [--no-install] [--fast] [--no-timestamps] [--vulkan] [--vulkan-auto] [--auto-threads]
 
 HOST=${HOST:-127.0.0.1}
 PORT=${PORT:-9009}
 THREADS=${THREADS:-$(command -v nproc >/dev/null 2>&1 && nproc || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
 EXTRA=${EXTRA:-}
 CONVERT=${CONVERT:-}
-OPTIMIZED=${OPTIMIZED:-}
+OPTIMIZED=${OPTIMIZED:-1}
 BLAS_VENDOR=${BLAS_VENDOR:-OpenBLAS}
 FFMPEG=${FFMPEG:-}
 INSTALL_DEPS=${INSTALL_DEPS:-1}
+
+# Speed/accel options (opt-in)
+FAST=${FAST:-1}
+NO_TIMESTAMPS=${NO_TIMESTAMPS:-}
+VULKAN=${VULKAN:-}
+VULKAN_AUTO=${VULKAN_AUTO:-1}
+AUTO_THREADS=${AUTO_THREADS:-1}
 
 MODEL=${MODEL:-}
 
@@ -62,9 +69,29 @@ while [[ $# -gt 0 ]]; do
     INSTALL_DEPS=0
     shift 1
     ;;
+  --fast)
+    FAST=1
+    shift 1
+    ;;
+  --no-timestamps)
+    NO_TIMESTAMPS=1
+    shift 1
+    ;;
+  --vulkan)
+    VULKAN=1
+    shift 1
+    ;;
+  --vulkan-auto)
+    VULKAN_AUTO=1
+    shift 1
+    ;;
+  --auto-threads)
+    AUTO_THREADS=1
+    shift 1
+    ;;
   -h | --help)
     cat <<USAGE
-Usage: $0 [--model <path>] [--host 127.0.0.1] [--port 9009] [--threads N] [--extra "--translate"] [--convert] [--optimized] [--blas OpenBLAS] [--ffmpeg|--no-ffmpeg] [--no-install]
+Usage: $0 [--model <path>] [--host 127.0.0.1] [--port 9009] [--threads N] [--extra "--translate"] [--convert] [--optimized] [--blas OpenBLAS] [--ffmpeg|--no-ffmpeg] [--no-install] [--fast] [--no-timestamps] [--vulkan] [--vulkan-auto] [--auto-threads]
 
 Flags:
   --convert   Enable server-side ffmpeg conversion (useful for streaming/window tests)
@@ -72,8 +99,13 @@ Flags:
   --blas V    BLAS vendor (OpenBLAS, Generic, etc.)
   --ffmpeg    Enable lib-ffmpeg support in build; --no-ffmpeg to disable
   --no-install  Skip auto-installing build dependencies
+  --fast      Low-latency defaults: add -bo 1 -bs 1 --no-context
+  --no-timestamps  Add -nt (skip timestamps)
+  --vulkan    Enable GGML_VULKAN=ON (AMD iGPU friendly)
+  --vulkan-auto  Enable Vulkan if detected on system
+  --auto-threads  Choose threads ~= min(12, physical cores)
 
-Env overrides: HOST, PORT, THREADS, MODEL, EXTRA, CONVERT=1, OPTIMIZED=1, BLAS_VENDOR, FFMPEG=1, INSTALL_DEPS=0
+Env overrides: HOST, PORT, THREADS, MODEL, EXTRA, CONVERT=1, OPTIMIZED=1, BLAS_VENDOR, FFMPEG=1, INSTALL_DEPS=0, FAST=1, NO_TIMESTAMPS=1, VULKAN=1, VULKAN_AUTO=1, AUTO_THREADS=1
 USAGE
     exit 0
     ;;
@@ -122,6 +154,17 @@ fi
 if [[ -n "$FFMPEG" ]]; then
   CM_OPTS+=(-DWHISPER_FFMPEG=ON)
 fi
+if [[ -n "$VULKAN" ]]; then
+  CM_OPTS+=(-DGGML_VULKAN=ON)
+fi
+if [[ -n "$VULKAN_AUTO" ]]; then
+  if command -v vulkaninfo >/dev/null 2>&1 || pkg-config --exists vulkan 2>/dev/null || ls /usr/lib*/libvulkan.so* >/dev/null 2>&1; then
+    CM_OPTS+=(-DGGML_VULKAN=ON)
+    echo "[detect] Vulkan available; enabling GGML_VULKAN"
+  else
+    echo "[detect] Vulkan not found; building CPU/BLAS only"
+  fi
+fi
 
 cmake ${GENERATOR} "${CM_OPTS[@]}" >/dev/null
 
@@ -140,6 +183,36 @@ fi
 
 if [[ -n "$CONVERT" ]]; then
   EXTRA="--convert ${EXTRA}"
+fi
+
+# Apply fast defaults if requested
+if [[ -n "$FAST" ]]; then
+  EXTRA="-bo 1 -bs 1 --no-context ${EXTRA}"
+fi
+if [[ -n "$NO_TIMESTAMPS" ]]; then
+  EXTRA="-nt ${EXTRA}"
+fi
+
+# Heuristic threads for latency if requested
+if [[ -n "$AUTO_THREADS" ]]; then
+  if command -v lscpu >/dev/null 2>&1; then
+    sockets=$(lscpu | awk -F: '/Socket\(s\)/{gsub(/ /,""); print $2}' || true)
+    cores_per_socket=$(lscpu | awk -F: '/Core\(s\) per socket/{gsub(/ /,""); print $2}' || true)
+    if [[ -n "${sockets}" && -n "${cores_per_socket}" ]]; then
+      phys=$(( sockets * cores_per_socket ))
+    else
+      phys=0
+    fi
+    total=$(command -v nproc >/dev/null 2>&1 && nproc || echo 8)
+    if (( phys > 0 )); then
+      THREADS=$(( phys < 12 ? phys : 12 ))
+    else
+      THREADS=$(( total < 12 ? total : 12 ))
+    fi
+  else
+    total=$(command -v nproc >/dev/null 2>&1 && nproc || echo 8)
+    THREADS=$(( total < 12 ? total : 12 ))
+  fi
 fi
 
 echo "[run] $BIN -m $MODEL --host $HOST --port $PORT -t $THREADS $EXTRA"

@@ -787,6 +787,14 @@ int main(int argc, char ** argv) {
         // run the inference
         {
             printf("Running whisper.cpp inference on %s\n", filename.c_str());
+            // Use a fresh per-request state to avoid any stale data across requests
+            struct whisper_state * state = whisper_init_state(ctx);
+            if (state == nullptr) {
+                fprintf(stderr, "error: failed to create whisper state\n");
+                res.status = 500;
+                res.set_content("{\"error\":\"failed to initialize state\"}", "application/json");
+                return;
+            }
             whisper_full_params wparams = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
 
             wparams.strategy = params.beam_size > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY;
@@ -850,148 +858,157 @@ int main(int argc, char ** argv) {
             };
             wparams.abort_callback_user_data = (void*)&req;
 
-            if (whisper_full_parallel(ctx, wparams, pcmf32.data(), pcmf32.size(), params.n_processors) != 0) {
+            if (whisper_full_with_state(ctx, state, wparams, pcmf32.data(), pcmf32.size()) != 0) {
                 // handle failure or early abort
                 if (req.is_connection_closed()) {
                     // log client disconnect
                     fprintf(stderr, "client disconnected, aborted processing\n");
                     res.status = 499; // Client Closed Request (nginx convention)
                     res.set_content("{\"error\":\"client disconnected\"}", "application/json");
+                    whisper_free_state(state);
                     return;
                 }
                 fprintf(stderr, "%s: failed to process audio\n", argv[0]);
                 res.status = 500; // Internal Server Error
                 const std::string error_resp = "{\"error\":\"failed to process audio\"}";
                 res.set_content(error_resp, "application/json");
+                whisper_free_state(state);
                 return;
             }
-        }
-
-        // return results to user
-        if (params.response_format == text_format)
-        {
-            std::string results = output_str(ctx, params, pcmf32s);
-            res.set_content(results.c_str(), "text/html; charset=utf-8");
-        }
-        else if (params.response_format == srt_format)
-        {
-            std::stringstream ss;
-            const int n_segments = whisper_full_n_segments(ctx);
-            for (int i = 0; i < n_segments; ++i) {
-                const char * text = whisper_full_get_segment_text(ctx, i);
-                const int64_t t0 = whisper_full_get_segment_t0(ctx, i);
-                const int64_t t1 = whisper_full_get_segment_t1(ctx, i);
-                std::string speaker = "";
-
-                if (params.diarize && pcmf32s.size() == 2)
-                {
-                    speaker = estimate_diarization_speaker(pcmf32s, t0, t1);
-                }
-
-                ss << i + 1 + params.offset_n << "\n";
-                ss << to_timestamp(t0, true) << " --> " << to_timestamp(t1, true) << "\n";
-                ss << speaker << text << "\n\n";
-            }
-            res.set_content(ss.str(), "application/x-subrip");
-        } else if (params.response_format == vtt_format) {
-            std::stringstream ss;
-
-            ss << "WEBVTT\n\n";
-
-            const int n_segments = whisper_full_n_segments(ctx);
-            for (int i = 0; i < n_segments; ++i) {
-                const char * text = whisper_full_get_segment_text(ctx, i);
-                const int64_t t0 = whisper_full_get_segment_t0(ctx, i);
-                const int64_t t1 = whisper_full_get_segment_t1(ctx, i);
-                std::string speaker = "";
-
-                if (params.diarize && pcmf32s.size() == 2)
-                {
-                    speaker = estimate_diarization_speaker(pcmf32s, t0, t1, true);
-                    speaker.insert(0, "<v Speaker");
-                    speaker.append(">");
-                }
-
-                ss << to_timestamp(t0) << " --> " << to_timestamp(t1) << "\n";
-                ss << speaker << text << "\n\n";
-            }
-            res.set_content(ss.str(), "text/vtt");
-        } else if (params.response_format == vjson_format) {
-            /* try to match openai/whisper's Python format */
-            std::string results = output_str(ctx, params, pcmf32s); 
-            // Get language probabilities
-            std::vector<float> lang_probs(whisper_lang_max_id() + 1, 0.0f);
-            const auto detected_lang_id = whisper_lang_auto_detect(ctx, 0, params.n_threads, lang_probs.data());
-            json jres = json{
-                {"task", params.translate ? "translate" : "transcribe"},
-                {"language", whisper_lang_str_full(whisper_full_lang_id(ctx))},
-                {"duration", float(pcmf32.size())/WHISPER_SAMPLE_RATE},
-                {"text", results},
-                {"segments", json::array()},
-                {"detected_language", whisper_lang_str_full(detected_lang_id)},
-                {"detected_language_probability", lang_probs[detected_lang_id]},
-                {"language_probabilities", json::object()}
-            };
-            // Add all language probabilities
-            for (int i = 0; i <= whisper_lang_max_id(); ++i) {
-                if (lang_probs[i] > 0.001f) { // Only include non-negligible probabilities
-                    jres["language_probabilities"][whisper_lang_str(i)] = lang_probs[i];
-                }
-            }
-            const int n_segments = whisper_full_n_segments(ctx);
-            for (int i = 0; i < n_segments; ++i)
+            // return results to user using the isolated state
+            if (params.response_format == text_format)
             {
-                json segment = json{
-                    {"id", i},
-                    {"text", whisper_full_get_segment_text(ctx, i)},
-                };
-
-                if (!params.no_timestamps) {
-                    segment["start"] = whisper_full_get_segment_t0(ctx, i) * 0.01;
-                    segment["end"] = whisper_full_get_segment_t1(ctx, i) * 0.01;
+                std::stringstream ss;
+                const int n_segments = whisper_full_n_segments_from_state(state);
+                for (int i = 0; i < n_segments; ++i) {
+                    ss << whisper_full_get_segment_text_from_state(state, i);
                 }
-
-                float total_logprob = 0;
-                const int n_tokens = whisper_full_n_tokens(ctx, i);
-                for (int j = 0; j < n_tokens; ++j) {
-                    whisper_token_data token = whisper_full_get_token_data(ctx, i, j);
-                    if (token.id >= whisper_token_eot(ctx)) {
-                        continue;
-                    }
-
-                    segment["tokens"].push_back(token.id);
-                    json word = json{{"word", whisper_full_get_token_text(ctx, i, j)}};
-                    if (!params.no_timestamps) {
-                        word["start"] = token.t0 * 0.01;
-                        word["end"] = token.t1 * 0.01;
-                        word["t_dtw"] = token.t_dtw;
-                    }
-                    word["probability"] = token.p;
-                    total_logprob += token.plog;
-                    segment["words"].push_back(word);
-                }
-
-                segment["temperature"] = params.temperature;
-                segment["avg_logprob"] = total_logprob / n_tokens;
-
-                // TODO compression_ratio and no_speech_prob are not implemented yet
-                // segment["compression_ratio"] = 0;
-                segment["no_speech_prob"] = whisper_full_get_segment_no_speech_prob(ctx, i);
-
-                jres["segments"].push_back(segment);
+                res.set_content(ss.str(), "text/plain; charset=utf-8");
             }
-            res.set_content(jres.dump(-1, ' ', false, json::error_handler_t::replace),
-                            "application/json");
-        }
-        // TODO add more output formats
-        else
-        {
-            std::string results = output_str(ctx, params, pcmf32s);
-            json jres = json{
-                {"text", results}
-            };
-            res.set_content(jres.dump(-1, ' ', false, json::error_handler_t::replace),
-                            "application/json");
+            else if (params.response_format == srt_format)
+            {
+                std::stringstream ss;
+                const int n_segments = whisper_full_n_segments_from_state(state);
+                for (int i = 0; i < n_segments; ++i) {
+                    const char * text = whisper_full_get_segment_text_from_state(state, i);
+                    const int64_t t0 = whisper_full_get_segment_t0_from_state(state, i);
+                    const int64_t t1 = whisper_full_get_segment_t1_from_state(state, i);
+                    std::string speaker = "";
+
+                    if (params.diarize && pcmf32s.size() == 2)
+                    {
+                        speaker = estimate_diarization_speaker(pcmf32s, t0, t1);
+                    }
+
+                    ss << i + 1 + params.offset_n << "\n";
+                    ss << to_timestamp(t0, true) << " --> " << to_timestamp(t1, true) << "\n";
+                    ss << speaker << text << "\n\n";
+                }
+                res.set_content(ss.str(), "application/x-subrip");
+            } else if (params.response_format == vtt_format) {
+                std::stringstream ss;
+
+                ss << "WEBVTT\n\n";
+
+                const int n_segments = whisper_full_n_segments_from_state(state);
+                for (int i = 0; i < n_segments; ++i) {
+                    const char * text = whisper_full_get_segment_text_from_state(state, i);
+                    const int64_t t0 = whisper_full_get_segment_t0_from_state(state, i);
+                    const int64_t t1 = whisper_full_get_segment_t1_from_state(state, i);
+                    std::string speaker = "";
+
+                    if (params.diarize && pcmf32s.size() == 2)
+                    {
+                        speaker = estimate_diarization_speaker(pcmf32s, t0, t1, true);
+                        speaker.insert(0, "<v Speaker");
+                        speaker.append(">");
+                    }
+
+                    ss << to_timestamp(t0) << " --> " << to_timestamp(t1) << "\n";
+                    ss << speaker << text << "\n\n";
+                }
+                res.set_content(ss.str(), "text/vtt");
+            } else if (params.response_format == vjson_format) {
+                /* try to match openai/whisper's Python format */
+                std::stringstream results;
+                const int n_segments_all = whisper_full_n_segments_from_state(state);
+                for (int i = 0; i < n_segments_all; ++i) {
+                    results << whisper_full_get_segment_text_from_state(state, i);
+                }
+                // Get language probabilities
+                std::vector<float> lang_probs(whisper_lang_max_id() + 1, 0.0f);
+                const auto detected_lang_id = whisper_lang_auto_detect_with_state(ctx, state, 0, params.n_threads, lang_probs.data());
+                json jres = json{
+                    {"task", params.translate ? "translate" : "transcribe"},
+                    {"language", whisper_lang_str_full(whisper_full_lang_id_from_state(state))},
+                    {"duration", float(pcmf32.size())/WHISPER_SAMPLE_RATE},
+                    {"text", results.str()},
+                    {"segments", json::array()},
+                    {"detected_language", whisper_lang_str_full(detected_lang_id)},
+                    {"detected_language_probability", lang_probs[detected_lang_id]},
+                    {"language_probabilities", json::object()}
+                };
+                for (int i = 0; i <= whisper_lang_max_id(); ++i) {
+                    if (lang_probs[i] > 0.001f) {
+                        jres["language_probabilities"][whisper_lang_str(i)] = lang_probs[i];
+                    }
+                }
+                const int n_segments = whisper_full_n_segments_from_state(state);
+                for (int i = 0; i < n_segments; ++i)
+                {
+                    json segment = json{
+                        {"id", i},
+                        {"text", whisper_full_get_segment_text_from_state(state, i)},
+                    };
+
+                    if (!params.no_timestamps) {
+                        segment["start"] = whisper_full_get_segment_t0_from_state(state, i) * 0.01;
+                        segment["end"] = whisper_full_get_segment_t1_from_state(state, i) * 0.01;
+                    }
+
+                    float total_logprob = 0;
+                    const int n_tokens = whisper_full_n_tokens_from_state(state, i);
+                    for (int j = 0; j < n_tokens; ++j) {
+                        whisper_token_data token = whisper_full_get_token_data_from_state(state, i, j);
+                        if (token.id >= whisper_token_eot(ctx)) {
+                            continue;
+                        }
+
+                        segment["tokens"].push_back(token.id);
+                        json word = json{{"word", whisper_full_get_token_text_from_state(ctx, state, i, j)}};
+                        if (!params.no_timestamps) {
+                            word["start"] = token.t0 * 0.01;
+                            word["end"] = token.t1 * 0.01;
+                            word["t_dtw"] = token.t_dtw;
+                        }
+                        word["probability"] = token.p;
+                        total_logprob += token.plog;
+                        segment["words"].push_back(word);
+                    }
+
+                    segment["temperature"] = params.temperature;
+                    segment["avg_logprob"] = total_logprob / n_tokens;
+                    segment["no_speech_prob"] = whisper_full_get_segment_no_speech_prob_from_state(state, i);
+
+                    jres["segments"].push_back(segment);
+                }
+                res.set_content(jres.dump(-1, ' ', false, json::error_handler_t::replace),
+                                "application/json");
+            }
+            // default JSON response
+            else
+            {
+                std::stringstream results;
+                const int n_segments = whisper_full_n_segments_from_state(state);
+                for (int i = 0; i < n_segments; ++i) {
+                    results << whisper_full_get_segment_text_from_state(state, i);
+                }
+                json jres = json{{"text", results.str()}};
+                res.set_content(jres.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
+            }
+
+            // cleanup per-request state
+            whisper_free_state(state);
         }
 
         // reset params to their defaults
