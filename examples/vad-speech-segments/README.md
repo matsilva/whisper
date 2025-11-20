@@ -4,15 +4,19 @@ This examples demonstrates how to use a VAD (Voice Activity Detection) model to
 segment an audio file into speech segments.
 
 ### Building the example
+
 The example can be built using the following command:
+
 ```console
 cmake -S . -B build
 cmake --build build -j8 --target vad-speech-segments
 ```
 
 ### Running the example
+
 The examples can be run using the following command, which uses a model
 that we use internally for testing:
+
 ```console
 ./build/bin/vad-speech-segments \
     -vad-model models/for-tests-silero-v5.1.2-ggml.bin \
@@ -26,10 +30,11 @@ Speech segment 2: start = 4.00, end = 4.35
 Speech segment 3: start = 5.38, end = 7.65
 Speech segment 4: start = 8.16, end = 10.59
 ```
+
 To see more output from whisper.cpp remove the `--no-prints` argument.
 
-
 ### Command line options
+
 ```console
 ./build/bin/vad-speech-segments --help
 

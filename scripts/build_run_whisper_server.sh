@@ -13,6 +13,7 @@ OPTIMIZED=${OPTIMIZED:-1}
 BLAS_VENDOR=${BLAS_VENDOR:-OpenBLAS}
 FFMPEG=${FFMPEG:-}
 INSTALL_DEPS=${INSTALL_DEPS:-1}
+COMMANDS=${COMMANDS:-}
 
 # Speed/accel options (opt-in)
 FAST=${FAST:-1}
@@ -89,9 +90,13 @@ while [[ $# -gt 0 ]]; do
     AUTO_THREADS=1
     shift 1
     ;;
+  --commands)
+    COMMANDS="$2"
+    shift 2
+    ;;
   -h | --help)
     cat <<USAGE
-Usage: $0 [--model <path>] [--host 127.0.0.1] [--port 9009] [--threads N] [--extra "--translate"] [--convert] [--optimized] [--blas OpenBLAS] [--ffmpeg|--no-ffmpeg] [--no-install] [--fast] [--no-timestamps] [--vulkan] [--vulkan-auto] [--auto-threads]
+Usage: $0 [--model <path>] [--host 127.0.0.1] [--port 9009] [--threads N] [--extra "--translate"] [--convert] [--optimized] [--blas OpenBLAS] [--ffmpeg|--no-ffmpeg] [--no-install] [--fast] [--no-timestamps] [--vulkan] [--vulkan-auto] [--auto-threads] [--commands examples/command/commands.txt]
 
 Flags:
   --convert   Enable server-side ffmpeg conversion (useful for streaming/window tests)
@@ -104,8 +109,9 @@ Flags:
   --vulkan    Enable GGML_VULKAN=ON (AMD iGPU friendly)
   --vulkan-auto  Enable Vulkan if detected on system
   --auto-threads  Choose threads ~= min(12, physical cores)
+  --commands  Path to text file with allowed commands for guided decoding
 
-Env overrides: HOST, PORT, THREADS, MODEL, EXTRA, CONVERT=1, OPTIMIZED=1, BLAS_VENDOR, FFMPEG=1, INSTALL_DEPS=0, FAST=1, NO_TIMESTAMPS=1, VULKAN=1, VULKAN_AUTO=1, AUTO_THREADS=1
+Env overrides: HOST, PORT, THREADS, MODEL, EXTRA, CONVERT=1, OPTIMIZED=1, BLAS_VENDOR, FFMPEG=1, INSTALL_DEPS=0, FAST=1, NO_TIMESTAMPS=1, VULKAN=1, VULKAN_AUTO=1, AUTO_THREADS=1, COMMANDS
 USAGE
     exit 0
     ;;
@@ -215,11 +221,24 @@ if [[ -n "$AUTO_THREADS" ]]; then
   fi
 fi
 
-echo "[run] $BIN -m $MODEL --host $HOST --port $PORT -t $THREADS $EXTRA"
+RUN_DISPLAY="$BIN -m $MODEL --host $HOST --port $PORT -t $THREADS"
+if [[ -n "$COMMANDS" ]]; then
+  RUN_DISPLAY+=" --commands $COMMANDS"
+fi
+if [[ -n "$EXTRA" ]]; then
+  RUN_DISPLAY+=" $EXTRA"
+fi
+
+echo "[run] $RUN_DISPLAY"
 echo "[hint] Health: curl http://$HOST:$PORT/health"
 export OPENBLAS_NUM_THREADS=1
 export OMP_NUM_THREADS="$THREADS"
-exec "$BIN" -m "$MODEL" --host "$HOST" --port "$PORT" -t "$THREADS" ${EXTRA}
+COMMANDS_ARG=()
+if [[ -n "$COMMANDS" ]]; then
+  COMMANDS_ARG=(--commands "$COMMANDS")
+fi
+
+exec "$BIN" -m "$MODEL" --host "$HOST" --port "$PORT" -t "$THREADS" "${COMMANDS_ARG[@]}" ${EXTRA}
 maybe_install_deps() {
   [[ "$INSTALL_DEPS" = "0" ]] && return 0
 

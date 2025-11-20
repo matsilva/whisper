@@ -151,4 +151,3 @@ To add support for new operating systems:
 2. Add detection logic to `build.sh`
 3. Test on target platform
 4. Update this documentation
-

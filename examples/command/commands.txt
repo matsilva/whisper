@@ -1,9 +1,13 @@
-enable
-disable
-cat
-dog
-apple
-red
-blue
-green
-lightblue
+fish on
+fish off
+fish landed
+drop pin
+mark spot
+start trip
+end trip
+note
+photo
+selfy
+selfie
+picture
+lure change

@@ -40,6 +40,7 @@ options:
   -dl,       --detect-language   [false  ] exit after automatically detecting language
              --prompt PROMPT     [       ] initial prompt
   -m FNAME,  --model FNAME       [models/ggml-base.en.bin] model path
+             --commands FNAME    [       ] file with allowed commands (guided mode)
   -oved D,   --ov-e-device DNAME [CPU    ] the OpenVINO device used for encode inference
   --host HOST,                   [127.0.0.1] Hostname/ip-adress for the server
   --port PORT,                   [8080   ] Port number for the server
@@ -60,6 +61,34 @@ curl 127.0.0.1:8080/inference \
 -F temperature_inc="0.2" \
 -F response_format="json"
 ```
+
+### Guided command mode
+
+Start the server with a command list to enable the guided decoder:
+
+```
+./build/bin/whisper-server --commands examples/command/commands.txt \\
+  --model models/ggml-base.en.bin --threads 8
+```
+
+Send audio clips the same way as above. The `/inference` response switches to a compact JSON payload:
+
+```
+{
+  "mode": "command_list",
+  "command": "fish on",
+  "probability": 0.82,
+  "candidates": [
+    { "command": "fish on", "probability": 0.82 },
+    { "command": "fish off", "probability": 0.11 },
+    { "command": "fish landed", "probability": 0.05 }
+  ],
+  "latency_ms": 94,
+  "transcript": "fish on"
+}
+```
+
+If `response_format=text` is requested the body contains only the best command string; for every other format the JSON payload above is returned.
 
 **/load**
 ```

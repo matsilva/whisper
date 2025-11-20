@@ -11,7 +11,7 @@ More info is available in [issue #171](https://github.com/ggerganov/whisper.cpp/
 ./whisper-command -m ./models/ggml-tiny.en.bin -ac 768 -t 3 -c 0
 ```
 
-https://user-images.githubusercontent.com/1991296/204038393-2f846eae-c255-4099-a76d-5735c25c49da.mp4
+<https://user-images.githubusercontent.com/1991296/204038393-2f846eae-c255-4099-a76d-5735c25c49da.mp4>
 
 Web version: [examples/command.wasm](/examples/command.wasm)
 
@@ -29,8 +29,7 @@ Initial tests show that this approach might be extremely efficient in terms of p
 ./whisper-command -m ./models/ggml-tiny.en.bin -cmd ./examples/command/commands.txt -ac 128 -t 3 -c 0
 ```
 
-https://user-images.githubusercontent.com/1991296/207435352-8fc4ed3f-bde5-4555-9b8b-aeeb76bee969.mp4
-
+<https://user-images.githubusercontent.com/1991296/207435352-8fc4ed3f-bde5-4555-9b8b-aeeb76bee969.mp4>
 
 ## Building
 
