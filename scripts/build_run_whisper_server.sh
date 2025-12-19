@@ -154,16 +154,55 @@ fi
 if [[ -n "$FFMPEG" ]]; then
   CM_OPTS+=(-DWHISPER_FFMPEG=ON)
 fi
+enable_vulkan=0
 if [[ -n "$VULKAN" ]]; then
-  CM_OPTS+=(-DGGML_VULKAN=ON)
+  enable_vulkan=1
 fi
 if [[ -n "$VULKAN_AUTO" ]]; then
-  if command -v vulkaninfo >/dev/null 2>&1 || pkg-config --exists vulkan 2>/dev/null || ls /usr/lib*/libvulkan.so* >/dev/null 2>&1; then
-    CM_OPTS+=(-DGGML_VULKAN=ON)
-    echo "[detect] Vulkan available; enabling GGML_VULKAN"
-  else
-    echo "[detect] Vulkan not found; building CPU/BLAS only"
+  vulkan_dev_ready=0
+  if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists vulkan 2>/dev/null; then
+    includes=$(pkg-config --cflags-only-I vulkan 2>/dev/null || true)
+    for flag in ${includes}; do
+      [[ "$flag" == -I* ]] || continue
+      inc_dir=${flag#-I}
+      if [[ -f "${inc_dir%/}/vulkan/vulkan.h" ]]; then
+        vulkan_dev_ready=1
+        break
+      fi
+    done
+    if [[ $vulkan_dev_ready -eq 0 ]]; then
+      inc_dir=$(pkg-config --variable=includedir vulkan 2>/dev/null || true)
+      if [[ -n "$inc_dir" && -f "${inc_dir%/}/vulkan/vulkan.h" ]]; then
+        vulkan_dev_ready=1
+      fi
+    fi
   fi
+  if [[ $vulkan_dev_ready -eq 0 && -n "${VULKAN_SDK:-}" && -f "${VULKAN_SDK}/include/vulkan/vulkan.h" ]]; then
+    vulkan_dev_ready=1
+  fi
+  if [[ $vulkan_dev_ready -eq 0 && -f "/usr/include/vulkan/vulkan.h" ]]; then
+    vulkan_dev_ready=1
+  fi
+
+  if [[ $vulkan_dev_ready -eq 1 ]]; then
+    enable_vulkan=1
+    echo "[detect] Vulkan development files present; enabling GGML_VULKAN"
+  else
+    runtime_only=0
+    if command -v vulkaninfo >/dev/null 2>&1 || ls /usr/lib*/libvulkan.so* >/dev/null 2>&1; then
+      runtime_only=1
+    fi
+    if [[ $runtime_only -eq 1 ]]; then
+      echo "[detect] Vulkan runtime found but headers missing; install vulkan-headers/libvulkan-dev (or the Vulkan SDK) to enable acceleration"
+    else
+      echo "[detect] Vulkan not found; building CPU/BLAS only"
+    fi
+  fi
+fi
+if [[ $enable_vulkan -eq 1 ]]; then
+  CM_OPTS+=(-DGGML_VULKAN=ON)
+else
+  CM_OPTS+=(-DGGML_VULKAN=OFF)
 fi
 
 cmake ${GENERATOR} "${CM_OPTS[@]}" >/dev/null
